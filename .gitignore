@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+.pytest_cache/
+
+# Local build dependencies and caches
+.build_deps/
+.uv_cache/
+build/
+
+# Generated executables and delivery bundles
+dist/
+交付/
+
+# Experimental inputs and generated previews are intentionally private
+原数据/
+预览结果/
+
+# Workflow scratch directories
+.workflow*/
+.app*/
+.exe*/
+self-test.json
+
+# Editors and operating system
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

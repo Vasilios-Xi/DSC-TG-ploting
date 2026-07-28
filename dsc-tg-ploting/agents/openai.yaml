@@ -1,0 +1,7 @@
+interface:
+  display_name: "DSC-TG-ploting"
+  short_description: "Create editable Origin DSC-TG plots from thermal CSV"
+  icon_small: "./assets/compatible_icon_small_preview.png"
+  icon_large: "./assets/compatible_icon_preview.png"
+  brand_color: "#00AEEF"
+  default_prompt: "Use $dsc-tg-ploting to create editable Origin DSC-TG plots from my thermal-analysis CSV files."
