@@ -297,28 +297,62 @@ def prepare(
         clean["dsc_raw_uV_mg"].to_numpy(dtype=float) / sensitivity_values
     )
 
+    source_heating_rows = int(len(clean))
+    source_temperature = clean["temperature_C"].to_numpy(dtype=float)
+    source_t_min = float(source_temperature.min())
+    source_t_max = float(source_temperature.max())
+    if (baseline_from_c is None) ^ (baseline_to_c is None):
+        raise ValueError("--baseline-from-c and --baseline-to-c must be supplied together.")
+    if baseline_from_c is None:
+        source_t_span = source_t_max - source_t_min
+        baseline_from = max(100.0, source_t_min + 0.06 * source_t_span)
+        baseline_to = source_t_min + 0.55 * source_t_span
+        baseline_mode = "automatic pre-transition window"
+        data_window_mode = "full first heating segment"
+        discarded_rows = 0
+    else:
+        baseline_from = float(baseline_from_c)
+        baseline_to = float(baseline_to_c)
+        baseline_mode = "user-specified window with data truncation"
+        data_window_mode = "manual interval; rows outside were discarded"
+    if (
+        not math.isfinite(baseline_from)
+        or not math.isfinite(baseline_to)
+        or not baseline_from < baseline_to
+    ):
+        raise ValueError("DSC 基线起点温度必须低于终点温度。")
+    if baseline_from_c is not None and (
+        baseline_from < source_t_min or baseline_to > source_t_max
+    ):
+        raise ValueError(
+            f"手动 DSC 基线区间 {baseline_from:g}–{baseline_to:g} °C "
+            f"超出当前升温段 {source_t_min:g}–{source_t_max:g} °C。"
+        )
+
+    if baseline_from_c is not None:
+        manual_mask = (
+            (source_temperature >= baseline_from)
+            & (source_temperature <= baseline_to)
+        )
+        retained_rows = int(manual_mask.sum())
+        if retained_rows < 100:
+            raise ValueError(
+                f"手动 DSC 基线及保留区间 {baseline_from:g}–{baseline_to:g} °C "
+                f"只有 {retained_rows} 个数据点，至少需要 100 个。"
+            )
+        clean = clean.loc[manual_mask].reset_index(drop=True)
+        discarded_rows = source_heating_rows - retained_rows
+
     t = clean["temperature_C"].to_numpy(dtype=float)
     dsc = clean["dsc_raw_mW_mg"].to_numpy(dtype=float)
     t_min = float(t.min())
     t_max = float(t.max())
     t_span = t_max - t_min
-    if (baseline_from_c is None) ^ (baseline_to_c is None):
-        raise ValueError("--baseline-from-c and --baseline-to-c must be supplied together.")
-    if baseline_from_c is None:
-        baseline_from = max(100.0, t_min + 0.06 * t_span)
-        baseline_to = t_min + 0.55 * t_span
-        baseline_mode = "automatic pre-transition window"
-    else:
-        baseline_from = float(baseline_from_c)
-        baseline_to = float(baseline_to_c)
-        baseline_mode = "user-specified window"
-    if not baseline_from < baseline_to:
-        raise ValueError("The DSC baseline start must be below the baseline end.")
     baseline_mask = (t >= baseline_from) & (t <= baseline_to)
-    if baseline_mask.sum() < 100:
+    if int(baseline_mask.sum()) < 100:
         raise ValueError(
-            f"DSC baseline window {baseline_from:g}–{baseline_to:g} °C contains "
-            f"only {int(baseline_mask.sum())} points."
+            f"DSC 基线区间 {baseline_from:g}–{baseline_to:g} °C "
+            f"只有 {int(baseline_mask.sum())} 个数据点，至少需要 100 个。"
         )
 
     # Fit binned medians so each temperature interval contributes similarly.
@@ -328,6 +362,10 @@ def prepare(
         temperature=("temperature", "median"),
         dsc=("dsc", "median"),
     )
+    if len(binned) < 2:
+        raise ValueError(
+            "DSC 基线区间过窄，无法得到至少两个独立温度区间用于线性拟合。"
+        )
     slope, intercept = np.polyfit(binned["temperature"], binned["dsc"], 1)
     baseline = slope * t + intercept
     corrected = dsc - baseline
@@ -360,8 +398,14 @@ def prepare(
     clean = clean[OUTPUT_COLUMNS]
 
     events = preliminary_events(t, corrected)
-    x_step = 200.0 if t_max >= 700 else 100.0
-    x_to = math.ceil(t_max / x_step) * x_step
+    if baseline_from_c is not None:
+        x_from = float(baseline_from_c)
+        x_to = float(baseline_to_c)
+        x_step = nice_step(x_to - x_from)
+    else:
+        x_step = 200.0 if t_max >= 700 else 100.0
+        x_from = 0.0
+        x_to = math.ceil(t_max / x_step) * x_step
     tg_data_low = float(tg_plot.min())
     tg_data_high = float(tg_plot.max())
     tg_data_span = max(tg_data_high - tg_data_low, 1e-12)
@@ -393,6 +437,18 @@ def prepare(
         "heating_segment": first_segment,
         "heating_rows": int(len(clean)),
         "temperature_range_C": [t_min, t_max],
+        "source_heating_rows": source_heating_rows,
+        "source_temperature_range_C": [source_t_min, source_t_max],
+        "data_window": {
+            "mode": data_window_mode,
+            "requested_from_C": (
+                baseline_from if baseline_from_c is not None else None
+            ),
+            "requested_to_C": (
+                baseline_to if baseline_to_c is not None else None
+            ),
+            "discarded_rows": discarded_rows,
+        },
         "sensitivity_source": sensitivity_source,
         "baseline": {
             "mode": baseline_mode,
@@ -411,7 +467,7 @@ def prepare(
         "mass_change_percent_points": float(np.median(end_band) - np.median(start_band)),
         "events_preliminary": events,
         "axes": {
-            "x": {"from": 0.0, "to": float(x_to), "inc": x_step},
+            "x": {"from": float(x_from), "to": float(x_to), "inc": x_step},
             "tg": tg_axis,
             "dsc": dsc_axis,
             "upper_headroom_fraction_before_rounding": 0.10,

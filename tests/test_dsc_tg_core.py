@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import json
 import tempfile
 import unittest
@@ -9,6 +10,7 @@ from unittest import mock
 from PIL import Image
 
 from dsc_tg_app import core
+from dsc_tg_app import gui
 from prepare_dsc_tg_data import prepare_file
 
 
@@ -42,6 +44,20 @@ class InputAndPreparationTests(unittest.TestCase):
 
             self.assertEqual([path.name for path in files], ["a.CSV", "B.csv"])
 
+    def test_explicit_csv_selection_preserves_comparison_order(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            first = root / "z.csv"
+            second = root / "a.csv"
+            write_synthetic_csv(first, "First")
+            write_synthetic_csv(second, "Second")
+
+            files = core.list_csv_files([first, second])
+
+            self.assertEqual(files, [first.resolve(), second.resolve()])
+            with self.assertRaisesRegex(ValueError, "重复选择"):
+                core.list_csv_files([first, first])
+
     def test_manual_baseline_requires_two_finite_ordered_values(self) -> None:
         self.assertEqual(core.validate_baseline_range(None, None), (None, None))
         self.assertEqual(core.validate_baseline_range(100, 600), (100.0, 600.0))
@@ -65,20 +81,268 @@ class InputAndPreparationTests(unittest.TestCase):
             self.assertTrue((work / "origin_data.csv").is_file())
             self.assertTrue((work / "summary.json").is_file())
             self.assertEqual(
+                diagnostics["data_window"]["mode"],
+                "full first heating segment",
+            )
+            self.assertEqual(diagnostics["data_window"]["discarded_rows"], 0)
+            self.assertEqual(
                 diagnostics["axes"]["upper_headroom_fraction_before_rounding"],
                 0.10,
             )
 
+    def test_manual_baseline_is_applied_and_must_fit_the_heating_range(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "sample.csv"
+            write_synthetic_csv(source)
+
+            diagnostics = prepare_file(
+                source,
+                root / "manual",
+                baseline_from_c=100,
+                baseline_to_c=600,
+            )
+
+            self.assertEqual(
+                diagnostics["baseline"]["mode"],
+                "user-specified window with data truncation",
+            )
+            self.assertEqual(diagnostics["baseline"]["from_C"], 100.0)
+            self.assertEqual(diagnostics["baseline"]["to_C"], 600.0)
+            self.assertEqual(
+                diagnostics["data_window"]["mode"],
+                "manual interval; rows outside were discarded",
+            )
+            self.assertGreater(diagnostics["data_window"]["discarded_rows"], 0)
+            self.assertLess(
+                diagnostics["heating_rows"],
+                diagnostics["source_heating_rows"],
+            )
+            self.assertGreaterEqual(diagnostics["temperature_range_C"][0], 100.0)
+            self.assertLessEqual(diagnostics["temperature_range_C"][1], 600.0)
+            self.assertEqual(
+                diagnostics["source_temperature_range_C"],
+                [25.0, 982.6],
+            )
+            self.assertEqual(diagnostics["axes"]["x"]["from"], 100.0)
+            self.assertEqual(diagnostics["axes"]["x"]["to"], 600.0)
+            with (root / "manual" / "origin_data.csv").open(
+                encoding="utf-8",
+                newline="",
+            ) as handle:
+                retained_temperatures = [
+                    float(row["temperature_C"])
+                    for row in csv.DictReader(handle)
+                ]
+            self.assertGreaterEqual(min(retained_temperatures), 100.0)
+            self.assertLessEqual(max(retained_temperatures), 600.0)
+            with self.assertRaisesRegex(ValueError, "超出当前升温段"):
+                prepare_file(
+                    source,
+                    root / "outside",
+                    baseline_from_c=10,
+                    baseline_to_c=600,
+                )
+
+    def test_origin_2021_is_accepted_but_older_versions_are_rejected(self) -> None:
+        with (
+            mock.patch.object(gui, "origin_com_registered", return_value=True),
+            mock.patch.object(
+                gui,
+                "_origin_uninstall_entries",
+                return_value=[
+                    {
+                        "name": "Origin2021b",
+                        "version": "9.85",
+                        "location": r"C:\Origin2021b",
+                    }
+                ],
+            ),
+        ):
+            self.assertTrue(gui.origin_status()["compatible"])
+
+        with (
+            mock.patch.object(gui, "origin_com_registered", return_value=True),
+            mock.patch.object(
+                gui,
+                "_origin_uninstall_entries",
+                return_value=[
+                    {
+                        "name": "Origin2020b",
+                        "version": "9.75",
+                        "location": r"C:\Origin2020b",
+                    }
+                ],
+            ),
+        ):
+            self.assertFalse(gui.origin_status()["compatible"])
+
+    def test_origin_script_uses_legacy_double_y_without_2023_property(self) -> None:
+        script = core.plot_script_path().read_text(encoding="utf-8")
+        self.assertIn("template:=doubleY", script)
+        self.assertIn("[switch]$StagingOutput", script)
+        self.assertIn("$comparisonMode", script)
+        self.assertIn(
+            "Legend.x1=layer.x.to-Legend.dx-",
+            script,
+        )
+        self.assertIn("dscLegendRight=Legend.x1+Legend.dx", script)
+        self.assertNotIn("Legend.x1=layer.x.to-0.34*$xSpan", script)
+        self.assertEqual(
+            core.COMPARISON_STYLES[:2],
+            (
+                {"tg_color": "#272727", "dsc_color": "#E53935"},
+                {"tg_color": "#8B5A2B", "dsc_color": "#D4A000"},
+            ),
+        )
+        self.assertNotIn("IndivScale", script)
+
+    def test_long_or_dense_comparison_legends_start_with_smaller_fonts(self) -> None:
+        short = core._comparison_legend_settings(
+            [{"sample": "A"}, {"sample": "B"}]
+        )
+        long = core._comparison_legend_settings(
+            [
+                {"sample": "A" * 50},
+                {"sample": "B" * 50},
+            ]
+        )
+        dense = core._comparison_legend_settings(
+            [{"sample": f"Sample-{index}"} for index in range(10)]
+        )
+
+        self.assertEqual(short["font_size_pt"], 15)
+        self.assertLess(long["font_size_pt"], short["font_size_pt"])
+        self.assertEqual(dense["font_size_pt"], 9)
+        self.assertLessEqual(long["maximum_width_fraction"], 0.62)
+        self.assertLessEqual(dense["maximum_height_fraction"], 0.72)
+        self.assertEqual(long["display_name_max_chars"], 48)
+
+    def test_frozen_worker_forwards_manual_baseline_values(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            request_path = root / "request.json"
+            result_path = root / "result.json"
+            request_path.write_text(
+                json.dumps(
+                    {
+                        "input": "sample.csv",
+                        "output_directory": "output",
+                        "baseline_from_c": 125.0,
+                        "baseline_to_c": 575.0,
+                        "overwrite": True,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            runner = mock.Mock(return_value={"results": []})
+
+            with mock.patch.object(gui, "run_dsc_tg_job", runner):
+                exit_code = gui.worker_main(request_path, result_path)
+
+            self.assertEqual(exit_code, 0)
+            runner.assert_called_once_with(
+                "sample.csv",
+                "output",
+                baseline_from_c=125.0,
+                baseline_to_c=575.0,
+                comparison=False,
+                overwrite=True,
+            )
+            self.assertTrue(
+                json.loads(result_path.read_text(encoding="utf-8"))["ok"]
+            )
+
 
 class OrchestrationTests(unittest.TestCase):
-    @staticmethod
     def fake_origin(
+        self,
         prepared_manifest: Path,
         stage: Path,
         result_json: Path,
     ) -> None:
         manifest = json.loads(prepared_manifest.read_text(encoding="utf-8"))
         results = []
+        if manifest.get("mode") == "comparison":
+            self.assertEqual(
+                manifest["items"][0]["tg_color"],
+                "#272727",
+            )
+            self.assertEqual(
+                manifest["items"][0]["dsc_color"],
+                "#E53935",
+            )
+            self.assertEqual(
+                manifest["items"][1]["tg_color"],
+                "#8B5A2B",
+            )
+            self.assertEqual(
+                manifest["items"][1]["dsc_color"],
+                "#D4A000",
+            )
+            self.assertLessEqual(
+                manifest["comparison"]["legend"]["maximum_width_fraction"],
+                0.62,
+            )
+            stem = manifest["comparison"]["output_stem"]
+            (stage / f"{stem}.opju").write_bytes(b"O" * 2048)
+            Image.new("RGB", (1800, 1377), "white").save(
+                stage / f"{stem}.png",
+                "PNG",
+            )
+            summaries = []
+            axes = manifest["comparison"]["axes"]
+            x_span = axes["x"]["to"] - axes["x"]["from"]
+            tg_span = axes["tg"]["to"] - axes["tg"]["from"]
+            legend_layout = {
+                "left": axes["x"]["to"] - 0.50 * x_span,
+                "right": axes["x"]["to"] - 0.025 * x_span,
+                "bottom": axes["tg"]["to"] - 0.30 * tg_span,
+                "top": axes["tg"]["to"] - 0.025 * tg_span,
+                "font_size_pt": manifest["comparison"]["legend"][
+                    "font_size_pt"
+                ],
+                "layer_left": axes["x"]["from"],
+                "layer_right": axes["x"]["to"],
+                "layer_bottom": axes["tg"]["from"],
+                "layer_top": axes["tg"]["to"],
+            }
+            for item in manifest["items"]:
+                summary = json.loads(
+                    (Path(item["work_dir"]) / "summary.json").read_text(
+                        encoding="utf-8"
+                    )
+                )
+                summaries.append(summary)
+                results.append(
+                    {
+                        "sample": summary["sample"],
+                        "stem": stem,
+                        "legend_layout": legend_layout,
+                    }
+                )
+            for axis_name in ("tg", "dsc"):
+                self.assertGreater(
+                    manifest["comparison"]["axes"][axis_name]["to"],
+                    max(
+                        summary["axes"][axis_name]["to"]
+                        for summary in summaries
+                    ),
+                )
+            self.assertEqual(
+                manifest["comparison"]["axes"]["x"]["from"],
+                min(summary["axes"]["x"]["from"] for summary in summaries),
+            )
+            self.assertEqual(
+                manifest["comparison"]["axes"]["x"]["to"],
+                max(summary["axes"]["x"]["to"] for summary in summaries),
+            )
+            result_json.write_text(
+                json.dumps(results, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            return
+
         for item in manifest["items"]:
             summary = json.loads(
                 (Path(item["work_dir"]) / "summary.json").read_text(
@@ -121,6 +385,157 @@ class OrchestrationTests(unittest.TestCase):
             self.assertFalse(
                 any(path.name.startswith(".dsc_tg_stage_") for path in output.iterdir())
             )
+
+    def test_comparison_job_publishes_one_shared_project_and_png(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            first = root / "first.csv"
+            second = root / "second.csv"
+            output = root / "output"
+            write_synthetic_csv(first, "First")
+            write_synthetic_csv(second, "Second")
+
+            with mock.patch.object(
+                core,
+                "_run_origin_plotter",
+                side_effect=self.fake_origin,
+            ):
+                result = core.run_dsc_tg_job(
+                    [first, second],
+                    output,
+                    comparison=True,
+                )
+
+            expected_stem = "First_vs_Second_对比_DSC-TG"
+            self.assertEqual(result["mode"], "comparison")
+            self.assertEqual(result["csv_files"], 2)
+            self.assertLessEqual(
+                result["legend_layout"]["right"],
+                result["legend_layout"]["layer_right"],
+            )
+            self.assertGreaterEqual(
+                result["legend_layout"]["left"],
+                result["legend_layout"]["layer_left"],
+            )
+            self.assertTrue((output / f"{expected_stem}.opju").is_file())
+            self.assertTrue((output / f"{expected_stem}.png").is_file())
+            self.assertEqual(
+                {item["opju"] for item in result["results"]},
+                {str(output / f"{expected_stem}.opju")},
+            )
+            self.assertEqual(
+                len(result["verification"]["files"]),
+                1,
+            )
+
+    def test_comparison_requires_at_least_two_files(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "sample.csv"
+            write_synthetic_csv(source)
+
+            with self.assertRaisesRegex(ValueError, "至少需要选择 2 个"):
+                core.run_dsc_tg_job(
+                    [source],
+                    root / "output",
+                    comparison=True,
+                )
+
+    def test_manual_baseline_survives_the_complete_orchestration(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "sample.csv"
+            output = root / "output"
+            write_synthetic_csv(source)
+
+            with mock.patch.object(
+                core,
+                "_run_origin_plotter",
+                side_effect=self.fake_origin,
+            ):
+                result = core.run_dsc_tg_job(
+                    source,
+                    output,
+                    baseline_from_c=100,
+                    baseline_to_c=600,
+                )
+
+            self.assertEqual(result["baseline_mode"], "manual")
+            self.assertEqual(result["results"][0]["baseline_from_C"], 100.0)
+            self.assertEqual(result["results"][0]["baseline_to_C"], 600.0)
+            self.assertGreaterEqual(
+                result["results"][0]["temperature_range_C"][0],
+                100.0,
+            )
+            self.assertLessEqual(
+                result["results"][0]["temperature_range_C"][1],
+                600.0,
+            )
+
+    def test_manual_interval_truncates_every_comparison_input(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            first = root / "first.csv"
+            second = root / "second.csv"
+            output = root / "output"
+            write_synthetic_csv(first, "First")
+            write_synthetic_csv(second, "Second")
+
+            with mock.patch.object(
+                core,
+                "_run_origin_plotter",
+                side_effect=self.fake_origin,
+            ):
+                result = core.run_dsc_tg_job(
+                    [first, second],
+                    output,
+                    baseline_from_c=100,
+                    baseline_to_c=600,
+                    comparison=True,
+                )
+
+            self.assertEqual(result["mode"], "comparison")
+            for item in result["results"]:
+                self.assertGreater(item["discarded_rows"], 0)
+                self.assertGreaterEqual(item["temperature_range_C"][0], 100.0)
+                self.assertLessEqual(item["temperature_range_C"][1], 600.0)
+
+    def test_publish_retries_a_transient_windows_sharing_violation(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            stage = root / "stage"
+            destination = root / "output"
+            stage.mkdir()
+            destination.mkdir()
+            (stage / "Sample.opju").write_bytes(b"O" * 2048)
+            Image.new("RGB", (1800, 1377), "white").save(
+                stage / "Sample.png",
+                "PNG",
+            )
+            real_replace = core.os.replace
+            calls = 0
+
+            def flaky_replace(source: Path, target: Path) -> None:
+                nonlocal calls
+                calls += 1
+                if calls <= 2:
+                    raise PermissionError(32, "file in use", str(source))
+                real_replace(source, target)
+
+            with (
+                mock.patch.object(core.os, "replace", side_effect=flaky_replace),
+                mock.patch.object(core.time, "sleep"),
+            ):
+                published = core._publish_outputs(
+                    stage,
+                    destination,
+                    ["Sample"],
+                    overwrite=False,
+                )
+
+            self.assertGreaterEqual(calls, 4)
+            self.assertTrue(Path(published[0]["opju"]).is_file())
+            self.assertTrue(Path(published[0]["png"]).is_file())
 
     def test_existing_exact_outputs_require_overwrite(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

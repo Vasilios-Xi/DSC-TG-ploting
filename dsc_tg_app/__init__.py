@@ -3,4 +3,4 @@
 from .core import run_dsc_tg_job
 
 __all__ = ["run_dsc_tg_job"]
-__version__ = "1.0.1"
+__version__ = "1.1.2"
