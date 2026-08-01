@@ -36,11 +36,11 @@ InputSelection = Path | str | Sequence[Path | str]
 
 COMPARISON_STYLES: tuple[dict[str, str], ...] = (
     {"tg_color": "#272727", "dsc_color": "#E53935"},
-    {"tg_color": "#8B5A2B", "dsc_color": "#D4A000"},
-    {"tg_color": "#1F5AA6", "dsc_color": "#00A6A6"},
+    {"tg_color": "#2E7D32", "dsc_color": "#1F5AA6"},
     {"tg_color": "#6A3D9A", "dsc_color": "#C44E9B"},
-    {"tg_color": "#2E7D32", "dsc_color": "#7CB342"},
     {"tg_color": "#546E7A", "dsc_color": "#FF7043"},
+    {"tg_color": "#8B5A2B", "dsc_color": "#00A6A6"},
+    {"tg_color": "#7CB342", "dsc_color": "#D4A000"},
 )
 
 
@@ -500,11 +500,23 @@ def run_dsc_tg_job(
 
         report("正在调用 Origin 生成可编辑 OPJU 和 PNG……")
         _run_origin_plotter(manifest, stage, result_json)
+        try:
+            origin_records = json.loads(result_json.read_text(encoding="utf-8"))
+        except (ValueError, json.JSONDecodeError) as exc:
+            raise RuntimeError(
+                "Origin 未返回可验证的绘图结果记录，拒绝发布输出。"
+            ) from exc
+        if isinstance(origin_records, dict):
+            origin_records = [origin_records]
+        if not isinstance(origin_records, list):
+            raise RuntimeError("Origin 绘图结果必须是一个对象或对象列表。")
+        origin_records_by_stem = {
+            str(record.get("stem", "")).casefold(): record
+            for record in origin_records
+            if isinstance(record, dict)
+        }
         if comparison:
             try:
-                origin_records = json.loads(
-                    result_json.read_text(encoding="utf-8")
-                )
                 comparison_legend_layout = origin_records[0][
                     "legend_layout"
                 ]
@@ -570,6 +582,10 @@ def run_dsc_tg_job(
                 "baseline_to_C": baseline["to_C"],
                 "preliminary_Tg_C": events["tg_C"],
                 "preliminary_Tp_C": events["tp_C"],
+                "tg_annotation_layout": origin_records_by_stem.get(
+                    stem.casefold(),
+                    {},
+                ).get("tg_annotation_layout"),
                 "opju": published_by_stem[stem]["opju"],
                 "png": published_by_stem[stem]["png"],
             }

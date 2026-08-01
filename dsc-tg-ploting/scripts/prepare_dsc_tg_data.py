@@ -177,6 +177,11 @@ def preliminary_events(
 
     candidate_indices = np.flatnonzero(mask)
     midpoint_index = int(candidate_indices[np.argmax(derivative[mask])])
+    if (
+        float(np.ptp(smooth[mask])) <= 1e-12
+        or float(derivative[midpoint_index]) <= 1e-12
+    ):
+        return {"tg_C": None, "tp_C": None, "transition_midpoint_C": None}
     midpoint = float(grid[midpoint_index])
 
     pre_mask = (grid >= midpoint - 140.0) & (grid <= midpoint - 50.0)
@@ -406,13 +411,17 @@ def prepare(
         x_step = 200.0 if t_max >= 700 else 100.0
         x_from = 0.0
         x_to = math.ceil(t_max / x_step) * x_step
+    annotation_headroom_fraction = 0.18 if events["tg_C"] is not None else 0.10
     tg_data_low = float(tg_plot.min())
     tg_data_high = float(tg_plot.max())
     tg_data_span = max(tg_data_high - tg_data_low, 1e-12)
-    tg_axis = rounded_axis(tg_data_low, tg_data_high + 0.10 * tg_data_span)
+    tg_axis = rounded_axis(
+        tg_data_low,
+        tg_data_high + annotation_headroom_fraction * tg_data_span,
+    )
     dsc_axis = rounded_axis(
         0.0,
-        float(dsc_plot.max()) * 1.10,
+        float(dsc_plot.max()) * (1.0 + annotation_headroom_fraction),
         include_zero=True,
     )
 
@@ -470,7 +479,7 @@ def prepare(
             "x": {"from": float(x_from), "to": float(x_to), "inc": x_step},
             "tg": tg_axis,
             "dsc": dsc_axis,
-            "upper_headroom_fraction_before_rounding": 0.10,
+            "upper_headroom_fraction_before_rounding": annotation_headroom_fraction,
         },
         "annotations": {
             "tg_y_left": mapped_left_y(events["tg_C"]),

@@ -100,6 +100,208 @@ function Wait-FileUnlocked(
     }
 }
 
+function New-PlotRectangle(
+    [double]$Left,
+    [double]$Right,
+    [double]$Bottom,
+    [double]$Top
+) {
+    return [pscustomobject]@{
+        Left = $Left
+        Right = $Right
+        Bottom = $Bottom
+        Top = $Top
+    }
+}
+
+function Test-PlotRectangleOverlap(
+    [object]$First,
+    [object]$Second,
+    [double]$XPadding = 0.0,
+    [double]$YPadding = 0.0
+) {
+    return -not (
+        ([double]$First.Right + $XPadding -le [double]$Second.Left) -or
+        ([double]$First.Left - $XPadding -ge [double]$Second.Right) -or
+        ([double]$First.Top + $YPadding -le [double]$Second.Bottom) -or
+        ([double]$First.Bottom - $YPadding -ge [double]$Second.Top)
+    )
+}
+
+function Test-CurvesIntersectRectangle(
+    [object[]]$Rows,
+    [object]$Rectangle,
+    [double]$XPadding,
+    [double]$YPadding,
+    [double]$TgFrom,
+    [double]$TgTo,
+    [double]$DscFrom,
+    [double]$DscTo
+) {
+    $left = [double]$Rectangle.Left - $XPadding
+    $right = [double]$Rectangle.Right + $XPadding
+    $bottom = [double]$Rectangle.Bottom - $YPadding
+    $top = [double]$Rectangle.Top + $YPadding
+    $tgSpan = $TgTo - $TgFrom
+    $dscSpan = $DscTo - $DscFrom
+    foreach ($row in $Rows) {
+        $x = [double]::Parse([string]$row.temperature_C, $culture)
+        if (($x -lt $left) -or ($x -gt $right)) {
+            continue
+        }
+        $tgY = [double]::Parse([string]$row.tg_plot_percent, $culture)
+        $dscY = [double]::Parse([string]$row.dsc_plot_mW_mg, $culture)
+        $mappedDscY = $TgFrom + (($dscY - $DscFrom) / $dscSpan) * $tgSpan
+        if (
+            (($tgY -ge $bottom) -and ($tgY -le $top)) -or
+            (($mappedDscY -ge $bottom) -and ($mappedDscY -le $top))
+        ) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Get-SingleTgAnnotationLayout(
+    [object[]]$Rows,
+    [object]$Summary,
+    [double]$LabelWidth,
+    [double]$LabelHeight,
+    [object]$LegendRectangle,
+    [object]$TpRectangle
+) {
+    $xFrom = [double]$Summary.axes.x.from
+    $xTo = [double]$Summary.axes.x.to
+    $tgFrom = [double]$Summary.axes.tg.from
+    $tgTo = [double]$Summary.axes.tg.to
+    $dscFrom = [double]$Summary.axes.dsc.from
+    $dscTo = [double]$Summary.axes.dsc.to
+    $xSpan = $xTo - $xFrom
+    $tgSpan = $tgTo - $tgFrom
+    $eventX = [double]$Summary.events_preliminary.tg_C
+    $eventY = [double]$Summary.annotations.tg_y_left
+    $xPadding = 0.015 * $xSpan
+    $yPadding = 0.020 * $tgSpan
+    $edgeX = 0.010 * $xSpan
+    $edgeY = 0.010 * $tgSpan
+    $exoRectangle = New-PlotRectangle (
+        $xTo - 0.060 * $xSpan
+    ) $xTo (
+        $tgFrom + 0.390 * $tgSpan
+    ) (
+        $tgFrom + 0.620 * $tgSpan
+    )
+
+    $candidateSpecifications = @(
+        [pscustomobject]@{
+            Name = "upper-right"
+            Left = $eventX + $xPadding
+            Top = $eventY + $yPadding + $LabelHeight
+        },
+        [pscustomobject]@{
+            Name = "upper-left"
+            Left = $eventX - $xPadding - $LabelWidth
+            Top = $eventY + $yPadding + $LabelHeight
+        },
+        [pscustomobject]@{
+            Name = "lower-right"
+            Left = $eventX + $xPadding
+            Top = $eventY - $yPadding
+        },
+        [pscustomobject]@{
+            Name = "lower-left"
+            Left = $eventX - $xPadding - $LabelWidth
+            Top = $eventY - $yPadding
+        }
+    )
+
+    foreach ($candidate in $candidateSpecifications) {
+        $rectangle = New-PlotRectangle (
+            [double]$candidate.Left
+        ) (
+            [double]$candidate.Left + $LabelWidth
+        ) (
+            [double]$candidate.Top - $LabelHeight
+        ) (
+            [double]$candidate.Top
+        )
+        $insideLayer = (
+            ($rectangle.Left -ge $xFrom + $edgeX) -and
+            ($rectangle.Right -le $xTo - $edgeX) -and
+            ($rectangle.Bottom -ge $tgFrom + $edgeY) -and
+            ($rectangle.Top -le $tgTo - $edgeY)
+        )
+        if (-not $insideLayer) {
+            continue
+        }
+        if (Test-PlotRectangleOverlap $rectangle $LegendRectangle $xPadding $yPadding) {
+            continue
+        }
+        if (Test-PlotRectangleOverlap $rectangle $exoRectangle $xPadding $yPadding) {
+            continue
+        }
+        if (
+            ($null -ne $TpRectangle) -and
+            (Test-PlotRectangleOverlap $rectangle $TpRectangle $xPadding $yPadding)
+        ) {
+            continue
+        }
+        if (
+            Test-CurvesIntersectRectangle `
+                $Rows $rectangle $xPadding $yPadding `
+                $tgFrom $tgTo $dscFrom $dscTo
+        ) {
+            continue
+        }
+        return [ordered]@{
+            placement = [string]$candidate.Name
+            left = [double]$rectangle.Left
+            right = [double]$rectangle.Right
+            bottom = [double]$rectangle.Bottom
+            top = [double]$rectangle.Top
+            event_x = $eventX
+            event_y = $eventY
+            leader_used = $true
+            clearance_passed = $true
+        }
+    }
+
+    $fallback = New-PlotRectangle (
+        $xFrom + 0.025 * $xSpan
+    ) (
+        $xFrom + 0.025 * $xSpan + $LabelWidth
+    ) (
+        $tgTo - 0.025 * $tgSpan - $LabelHeight
+    ) (
+        $tgTo - 0.025 * $tgSpan
+    )
+    $fallbackClear = -not (
+        (Test-PlotRectangleOverlap $fallback $LegendRectangle $xPadding $yPadding) -or
+        (Test-PlotRectangleOverlap $fallback $exoRectangle $xPadding $yPadding) -or
+        (
+            ($null -ne $TpRectangle) -and
+            (Test-PlotRectangleOverlap $fallback $TpRectangle $xPadding $yPadding)
+        ) -or
+        (Test-CurvesIntersectRectangle `
+            $Rows $fallback $xPadding $yPadding `
+            $tgFrom $tgTo $dscFrom $dscTo)
+    )
+    if (-not $fallbackClear) {
+        throw "Unable to place the Tg value without covering the legend or a plotted curve."
+    }
+    return [ordered]@{
+        placement = "reserved-top-left"
+        left = [double]$fallback.Left
+        right = [double]$fallback.Right
+        bottom = [double]$fallback.Bottom
+        top = [double]$fallback.Top
+        event_x = $eventX
+        event_y = $eventY
+        leader_used = $false
+        clearance_passed = $true
+    }
+}
+
 $hasInputPath = -not [string]::IsNullOrWhiteSpace($InputPath)
 $hasPreparedManifest = -not [string]::IsNullOrWhiteSpace($PreparedManifestPath)
 if ($hasInputPath -eq $hasPreparedManifest) {
@@ -768,20 +970,20 @@ expGraph type:=png path:="$escapedOutput" filename:="$escapedStem" overwrite:=re
         $escapedStem = Escape-LabTalkString $outputStem
 
         $annotationLines = @()
+        $tgAnnotationLayout = $null
+        $tgPlainText = $null
         if ($null -ne $summary.events_preliminary.tg_C -and $null -ne $summary.annotations.tg_y_left) {
-            $tgX = Format-Number ([double]$summary.events_preliminary.tg_C + 30.0)
-            $tgY = Format-Number ([Math]::Min(
-                [double]$summary.axes.tg.to - 0.04 * ([double]$summary.axes.tg.to - [double]$summary.axes.tg.from),
-                [double]$summary.annotations.tg_y_left + 0.08 * ([double]$summary.axes.tg.to - [double]$summary.axes.tg.from)
-            ))
+            $tgValueText = ([double]$summary.events_preliminary.tg_C).ToString("0.0", $culture)
+            $tgPlainText = "Tg = $tgValueText °C"
+            $tgOriginText = "T\-(g) = $tgValueText \+(o)C"
             $annotationLines += @(
-                "label -j 0 -sa -p 50 50 -n TgLabel `"T\-(g)`";",
+                "label -j 0 -sa -p 50 50 -n TgLabel `"$tgOriginText`";",
                 "TgLabel.font=font(Arial);",
                 "TgLabel.fsize=16;",
                 "TgLabel.color=color(`"#272727`");",
                 "TgLabel.background=0;",
-                "TgLabel.x=$tgX;",
-                "TgLabel.y=$tgY;"
+                "TgLabel.x1=layer.x.from+0.025*$xSpan;",
+                "TgLabel.y1=layer.y.to-0.025*$tgSpan;"
             )
         }
         if ($null -ne $summary.events_preliminary.tp_C -and $null -ne $summary.annotations.tp_y_left) {
@@ -904,8 +1106,8 @@ layer.left=3.6;
 layer.top=2.3;
 layer.color=color(white);
 doc -uw;
-Legend.x1=layer.x.to-0.18*$xSpan;
-Legend.y1=layer.y.to-0.032*$tgSpan;
+Legend.x1=layer.x.to-Legend.dx-0.025*$xSpan;
+Legend.y1=layer.y.to-0.025*$tgSpan;
 layer -s 2;
 layer -gu;
 range rDSC=!1;
@@ -945,7 +1147,6 @@ layer.left=3.6;
 layer.top=2.3;
 layer -s 1;
 doc -uw;
-expGraph type:=png path:="$escapedOutput" filename:="$escapedStem" overwrite:=replace tr.margin:=2 tr1.unit:=2 tr1.width:=1800;
 "@
 
         $scriptLineNumber = 0
@@ -957,6 +1158,79 @@ expGraph type:=png path:="$escapedOutput" filename:="$escapedStem" overwrite:=re
             if (-not $origin.Execute($scriptLine)) {
                 throw "Origin rejected LabTalk line $scriptLineNumber`: $scriptLine"
             }
+        }
+        $origin.Run() | Out-Null
+
+        if ($null -ne $tgPlainText) {
+            $labelWidth = Get-OriginLTVar $origin "TgLabel.dx"
+            $labelHeight = Get-OriginLTVar $origin "TgLabel.dy"
+            if (($labelWidth -le 0.0) -or ($labelHeight -le 0.0)) {
+                throw "Origin returned invalid rendered dimensions for the Tg value label."
+            }
+            $legendLeft = Get-OriginLTVar $origin "Legend.x1"
+            $legendTop = Get-OriginLTVar $origin "Legend.y1"
+            $legendRectangle = New-PlotRectangle `
+                $legendLeft `
+                ($legendLeft + (Get-OriginLTVar $origin "Legend.dx")) `
+                ($legendTop - (Get-OriginLTVar $origin "Legend.dy")) `
+                $legendTop
+            $tpRectangle = $null
+            if ($null -ne $summary.events_preliminary.tp_C -and $null -ne $summary.annotations.tp_y_left) {
+                $tpLeft = Get-OriginLTVar $origin "TpLabel.x1"
+                $tpTop = Get-OriginLTVar $origin "TpLabel.y1"
+                $tpRectangle = New-PlotRectangle `
+                    $tpLeft `
+                    ($tpLeft + (Get-OriginLTVar $origin "TpLabel.dx")) `
+                    ($tpTop - (Get-OriginLTVar $origin "TpLabel.dy")) `
+                    $tpTop
+            }
+            $tgAnnotationLayout = Get-SingleTgAnnotationLayout `
+                $rows $summary $labelWidth $labelHeight `
+                $legendRectangle $tpRectangle
+            $tgAnnotationLayout["text"] = $tgPlainText
+            $tgAnnotationLayout["value_C"] = [double]$summary.events_preliminary.tg_C
+
+            $tgLabelLeft = Format-Number ([double]$tgAnnotationLayout.left)
+            $tgLabelTop = Format-Number ([double]$tgAnnotationLayout.top)
+            $finalAnnotationLines = @(
+                "TgLabel.x1=$tgLabelLeft;",
+                "TgLabel.y1=$tgLabelTop;"
+            )
+            if ([bool]$tgAnnotationLayout.leader_used) {
+                $leaderStartX = [Math]::Max(
+                    [double]$tgAnnotationLayout.left,
+                    [Math]::Min(
+                        [double]$tgAnnotationLayout.event_x,
+                        [double]$tgAnnotationLayout.right
+                    )
+                )
+                $leaderStartY = [Math]::Max(
+                    [double]$tgAnnotationLayout.bottom,
+                    [Math]::Min(
+                        [double]$tgAnnotationLayout.event_y,
+                        [double]$tgAnnotationLayout.top
+                    )
+                )
+                $finalAnnotationLines += @(
+                    "draw -n TgLeader -l {$(Format-Number $leaderStartX),$(Format-Number $leaderStartY),$(Format-Number ([double]$tgAnnotationLayout.event_x)),$(Format-Number ([double]$tgAnnotationLayout.event_y))};",
+                    "TgLeader.color=color(`"#666666`");",
+                    "TgLeader.width=1.0;"
+                )
+            }
+            $finalAnnotationLines += @(
+                "doc -uw;"
+            )
+            foreach ($scriptLine in $finalAnnotationLines) {
+                if (-not $origin.Execute($scriptLine)) {
+                    throw "Origin rejected adaptive Tg annotation line: $scriptLine"
+                }
+            }
+            $origin.Run() | Out-Null
+        }
+
+        $exportLine = "expGraph type:=png path:=`"$escapedOutput`" filename:=`"$escapedStem`" overwrite:=replace tr.margin:=2 tr1.unit:=2 tr1.width:=1800;"
+        if (-not $origin.Execute($exportLine)) {
+            throw "Origin rejected final PNG export after adaptive Tg layout."
         }
         $origin.Run() | Out-Null
 
@@ -991,6 +1265,7 @@ expGraph type:=png path:="$escapedOutput" filename:="$escapedStem" overwrite:=re
         $results += [ordered]@{
             source_file = $inputFile.FullName
             sample = [string]$summary.sample
+            stem = $outputStem
             heating_rows = [int]$summary.heating_rows
             temperature_range_C = @(
                 [double]$summary.temperature_range_C[0],
@@ -1001,6 +1276,7 @@ expGraph type:=png path:="$escapedOutput" filename:="$escapedStem" overwrite:=re
             baseline_to_C = [double]$summary.baseline.to_C
             preliminary_Tg_C = $summary.events_preliminary.tg_C
             preliminary_Tp_C = $summary.events_preliminary.tp_C
+            tg_annotation_layout = $tgAnnotationLayout
             opju = $finalOpjuPath
             png = $finalPngPath
         }

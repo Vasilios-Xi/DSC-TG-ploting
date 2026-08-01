@@ -17,6 +17,10 @@ Publisher page: https://doi.org/10.1016/j.ceramint.2026.06.190
 - Extend the upper ends of both Y axes enough to keep the legend clear of both data curves.
 - An `Exo` direction marker is placed beside the right axis.
 - Thermal events are identified with compact italic-style `Tg`, `Tp`, or `Tm` annotations rather than large callout boxes.
+- Standalone graphs show the preliminary Tg value as `Tg = xxx.x °C`. The
+  rendered text box must avoid the legend, both plotted curves, the Tp label,
+  and the Exo marker; use a reserved upper-left band as the deterministic
+  fallback. Comparison graphs omit thermal-event text.
 - Match the installed EIS workflow for typography and axes: Arial, 22 pt axis titles, 20 pt tick labels, and 2 pt axis/tick lines.
 
 ## Adaptations for standalone user figures

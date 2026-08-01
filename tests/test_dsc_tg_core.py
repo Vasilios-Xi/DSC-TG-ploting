@@ -7,11 +7,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import numpy as np
 from PIL import Image
 
 from dsc_tg_app import core
 from dsc_tg_app import gui
-from prepare_dsc_tg_data import prepare_file
+from prepare_dsc_tg_data import preliminary_events, prepare_file
 
 
 def write_synthetic_csv(path: Path, sample: str = "SyntheticGlass") -> None:
@@ -87,8 +88,15 @@ class InputAndPreparationTests(unittest.TestCase):
             self.assertEqual(diagnostics["data_window"]["discarded_rows"], 0)
             self.assertEqual(
                 diagnostics["axes"]["upper_headroom_fraction_before_rounding"],
-                0.10,
+                0.18,
             )
+
+    def test_flat_signal_does_not_invent_a_tg_value(self) -> None:
+        temperature = np.linspace(25.0, 900.0, 1000)
+        events = preliminary_events(temperature, np.zeros_like(temperature))
+
+        self.assertIsNone(events["tg_C"])
+        self.assertIsNone(events["tp_C"])
 
     def test_manual_baseline_is_applied_and_must_fit_the_heating_range(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -192,9 +200,22 @@ class InputAndPreparationTests(unittest.TestCase):
             core.COMPARISON_STYLES[:2],
             (
                 {"tg_color": "#272727", "dsc_color": "#E53935"},
-                {"tg_color": "#8B5A2B", "dsc_color": "#D4A000"},
+                {"tg_color": "#2E7D32", "dsc_color": "#1F5AA6"},
             ),
         )
+        palette_colors = [
+            color
+            for style in core.COMPARISON_STYLES
+            for color in style.values()
+        ]
+        self.assertEqual(len(palette_colors), len(set(palette_colors)))
+        self.assertIn("function Get-SingleTgAnnotationLayout", script)
+        self.assertIn("0.015 * $xSpan", script)
+        self.assertIn("0.020 * $tgSpan", script)
+        self.assertIn('"0.0", $culture', script)
+        self.assertIn('"Tg = $tgValueText °C"', script)
+        self.assertIn("Get-OriginLTVar $origin \"TgLabel.dx\"", script)
+        self.assertIn("Get-OriginLTVar $origin \"Legend.dx\"", script)
         self.assertNotIn("IndivScale", script)
 
     def test_long_or_dense_comparison_legends_start_with_smaller_fonts(self) -> None:
@@ -255,6 +276,8 @@ class InputAndPreparationTests(unittest.TestCase):
 
 
 class OrchestrationTests(unittest.TestCase):
+    origin_result_as_single_object = False
+
     def fake_origin(
         self,
         prepared_manifest: Path,
@@ -274,11 +297,11 @@ class OrchestrationTests(unittest.TestCase):
             )
             self.assertEqual(
                 manifest["items"][1]["tg_color"],
-                "#8B5A2B",
+                "#2E7D32",
             )
             self.assertEqual(
                 manifest["items"][1]["dsc_color"],
-                "#D4A000",
+                "#1F5AA6",
             )
             self.assertLessEqual(
                 manifest["comparison"]["legend"]["maximum_width_fraction"],
@@ -355,9 +378,30 @@ class OrchestrationTests(unittest.TestCase):
                 stage / f"{stem}.png",
                 "PNG",
             )
-            results.append({"sample": summary["sample"], "stem": stem})
+            tg_value = summary["events_preliminary"]["tg_C"]
+            annotation_layout = None
+            if tg_value is not None:
+                annotation_layout = {
+                    "text": f"Tg = {tg_value:.1f} °C",
+                    "value_C": tg_value,
+                    "left": 100.0,
+                    "right": 220.0,
+                    "bottom": 99.0,
+                    "top": 100.0,
+                    "placement": "upper-right",
+                    "leader_used": True,
+                    "clearance_passed": True,
+                }
+            results.append(
+                {
+                    "sample": summary["sample"],
+                    "stem": stem,
+                    "tg_annotation_layout": annotation_layout,
+                }
+            )
+        payload = results[0] if self.origin_result_as_single_object else results
         result_json.write_text(
-            json.dumps(results, ensure_ascii=False),
+            json.dumps(payload, ensure_ascii=False),
             encoding="utf-8",
         )
 
@@ -376,6 +420,9 @@ class OrchestrationTests(unittest.TestCase):
                 result = core.run_dsc_tg_job(source, output)
 
             self.assertEqual(result["csv_files"], 1)
+            annotation = result["results"][0]["tg_annotation_layout"]
+            self.assertRegex(annotation["text"], r"^Tg = \d+\.\d °C$")
+            self.assertTrue(annotation["clearance_passed"])
             self.assertTrue(
                 (output / "SyntheticGlass_DSC-TG.opju").is_file()
             )
@@ -385,6 +432,26 @@ class OrchestrationTests(unittest.TestCase):
             self.assertFalse(
                 any(path.name.startswith(".dsc_tg_stage_") for path in output.iterdir())
             )
+
+    def test_single_origin_result_object_preserves_tg_layout(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "sample.csv"
+            write_synthetic_csv(source)
+            self.origin_result_as_single_object = True
+            try:
+                with mock.patch.object(
+                    core,
+                    "_run_origin_plotter",
+                    side_effect=self.fake_origin,
+                ):
+                    result = core.run_dsc_tg_job(source, root / "output")
+            finally:
+                self.origin_result_as_single_object = False
+
+            annotation = result["results"][0]["tg_annotation_layout"]
+            self.assertIsNotNone(annotation)
+            self.assertTrue(annotation["clearance_passed"])
 
     def test_comparison_job_publishes_one_shared_project_and_png(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

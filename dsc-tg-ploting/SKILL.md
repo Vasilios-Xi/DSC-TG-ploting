@@ -52,8 +52,8 @@ Follow [the Fig. 1a style contract](references/fig1a-style.md):
   TG on layer 1 with the left Y axis and DSC on layer 2 with the right Y axis.
   This preserves independent Y scales in Origin 2021/2021b and newer.
 - Black TG curve and left axis; red DSC curve and right axis.
-- In comparison mode, preserve black TG/red DSC for group 1 and use brown TG
-  (`#8B5A2B`)/golden-yellow DSC (`#D4A000`) for group 2. Use the declared
+- In comparison mode, preserve black TG/red DSC for group 1 and use dark-green TG
+  (`#2E7D32`)/dark-blue DSC (`#1F5AA6`) for group 2. Use the declared
   extension palette for later groups and identify every sample and signal in
   the legend.
 - Temperature on X, no grid, top frame line without top ticks or labels.
@@ -65,6 +65,11 @@ Follow [the Fig. 1a style contract](references/fig1a-style.md):
 - Place both layers 3.6 cm from the left and 2.3 cm from the top. This optically compensates for the wider right DSC title and bottom temperature title so the complete dual-axis artwork is centered.
 - Export PNG at 1800 px width and preserve Origin’s natural page export without stretching.
 - Editable workbook, curves, axes, legend, `Exo` direction marker, and preliminary thermal labels.
+- In each non-comparison graph, render the preliminary value as
+  `Tg = xxx.x °C`. Measure the Origin-rendered label and legend, then select a
+  collision-free position with at least 1.5% X-span and 2% Y-span clearance
+  from both plotted curves. Use the reserved upper-left annotation band only
+  when no near-event candidate is safe. Do not invent a label when Tg is null.
 - No destructive smoothing: keep every raw column; the displayed DSC may use only the documented linear baseline correction and vertical offset, and the displayed TG may use only the documented rolling-median trace.
 
 ## Verify and review
