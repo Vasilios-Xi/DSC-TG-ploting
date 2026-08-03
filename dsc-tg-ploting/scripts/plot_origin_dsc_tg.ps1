@@ -144,22 +144,81 @@ function Test-CurvesIntersectRectangle(
     $top = [double]$Rectangle.Top + $YPadding
     $tgSpan = $TgTo - $TgFrom
     $dscSpan = $DscTo - $DscFrom
+    $previousX = $null
+    $previousTgY = $null
+    $previousDscY = $null
     foreach ($row in $Rows) {
         $x = [double]::Parse([string]$row.temperature_C, $culture)
-        if (($x -lt $left) -or ($x -gt $right)) {
-            continue
-        }
         $tgY = [double]::Parse([string]$row.tg_plot_percent, $culture)
         $dscY = [double]::Parse([string]$row.dsc_plot_mW_mg, $culture)
         $mappedDscY = $TgFrom + (($dscY - $DscFrom) / $dscSpan) * $tgSpan
         if (
-            (($tgY -ge $bottom) -and ($tgY -le $top)) -or
-            (($mappedDscY -ge $bottom) -and ($mappedDscY -le $top))
+            (($x -ge $left) -and ($x -le $right)) -and
+            (
+                (($tgY -ge $bottom) -and ($tgY -le $top)) -or
+                (($mappedDscY -ge $bottom) -and ($mappedDscY -le $top))
+            )
         ) {
             return $true
         }
+        if ($null -ne $previousX) {
+            if (
+                (Test-LineSegmentIntersectsPlotRectangle `
+                    $previousX $previousTgY $x $tgY `
+                    $left $right $bottom $top) -or
+                (Test-LineSegmentIntersectsPlotRectangle `
+                    $previousX $previousDscY $x $mappedDscY `
+                    $left $right $bottom $top)
+            ) {
+                return $true
+            }
+        }
+        $previousX = $x
+        $previousTgY = $tgY
+        $previousDscY = $mappedDscY
     }
     return $false
+}
+
+function Test-LineSegmentIntersectsPlotRectangle(
+    [double]$X1,
+    [double]$Y1,
+    [double]$X2,
+    [double]$Y2,
+    [double]$Left,
+    [double]$Right,
+    [double]$Bottom,
+    [double]$Top
+) {
+    $deltaX = $X2 - $X1
+    $deltaY = $Y2 - $Y1
+    $tMinimum = 0.0
+    $tMaximum = 1.0
+    foreach ($axis in @(
+        [pscustomobject]@{ Start = $X1; Delta = $deltaX; Minimum = $Left; Maximum = $Right },
+        [pscustomobject]@{ Start = $Y1; Delta = $deltaY; Minimum = $Bottom; Maximum = $Top }
+    )) {
+        if ([Math]::Abs([double]$axis.Delta) -lt 1.0e-12) {
+            if (([double]$axis.Start -lt [double]$axis.Minimum) -or
+                ([double]$axis.Start -gt [double]$axis.Maximum)) {
+                return $false
+            }
+            continue
+        }
+        $first = ([double]$axis.Minimum - [double]$axis.Start) / [double]$axis.Delta
+        $second = ([double]$axis.Maximum - [double]$axis.Start) / [double]$axis.Delta
+        if ($first -gt $second) {
+            $swap = $first
+            $first = $second
+            $second = $swap
+        }
+        $tMinimum = [Math]::Max($tMinimum, $first)
+        $tMaximum = [Math]::Min($tMaximum, $second)
+        if ($tMinimum -gt $tMaximum) {
+            return $false
+        }
+    }
+    return $true
 }
 
 function Get-SingleTgAnnotationLayout(
@@ -192,28 +251,31 @@ function Get-SingleTgAnnotationLayout(
         $tgFrom + 0.620 * $tgSpan
     )
 
-    $candidateSpecifications = @(
-        [pscustomobject]@{
-            Name = "upper-right"
-            Left = $eventX + $xPadding
-            Top = $eventY + $yPadding + $LabelHeight
-        },
-        [pscustomobject]@{
-            Name = "upper-left"
-            Left = $eventX - $xPadding - $LabelWidth
-            Top = $eventY + $yPadding + $LabelHeight
-        },
-        [pscustomobject]@{
-            Name = "lower-right"
-            Left = $eventX + $xPadding
-            Top = $eventY - $yPadding
-        },
-        [pscustomobject]@{
-            Name = "lower-left"
-            Left = $eventX - $xPadding - $LabelWidth
-            Top = $eventY - $yPadding
+    $minimumCenterX = $xFrom + $edgeX + 0.5 * $LabelWidth
+    $maximumCenterX = $xTo - $edgeX - 0.5 * $LabelWidth
+    $minimumCenterY = $tgFrom + $edgeY + 0.5 * $LabelHeight
+    $maximumCenterY = $tgTo - $edgeY - 0.5 * $LabelHeight
+    if (($minimumCenterX -gt $maximumCenterX) -or ($minimumCenterY -gt $maximumCenterY)) {
+        throw "The rendered Tg annotation box is larger than the available plot layer."
+    }
+
+    $candidateSpecifications = @()
+    $gridFractions = @(0.0, 0.25, 0.5, 0.75, 1.0)
+    foreach ($verticalFraction in $gridFractions) {
+        foreach ($horizontalFraction in $gridFractions) {
+            $centerX = $minimumCenterX + $horizontalFraction * ($maximumCenterX - $minimumCenterX)
+            $centerY = $minimumCenterY + $verticalFraction * ($maximumCenterY - $minimumCenterY)
+            $normalizedDistance = [Math]::Pow(($centerX - $eventX) / $xSpan, 2) +
+                [Math]::Pow(($centerY - $eventY) / $tgSpan, 2)
+            $candidateSpecifications += [pscustomobject]@{
+                Name = "adaptive-grid-$([int](100 * $horizontalFraction))-$([int](100 * $verticalFraction))"
+                Left = $centerX - 0.5 * $LabelWidth
+                Top = $centerY + 0.5 * $LabelHeight
+                Score = $normalizedDistance
+            }
         }
-    )
+    }
+    $candidateSpecifications = @($candidateSpecifications | Sort-Object Score, Name)
 
     foreach ($candidate in $candidateSpecifications) {
         $rectangle = New-PlotRectangle (
@@ -263,47 +325,18 @@ function Get-SingleTgAnnotationLayout(
             event_y = $eventY
             leader_used = $true
             arrow_used = $true
-            arrow_mode = "label-leader"
+            arrow_mode = "box-leader"
             clearance_passed = $true
+            checks = [ordered]@{
+                inside_layer = $true
+                legend_clear = $true
+                exo_clear = $true
+                tp_clear = $true
+                curves_clear = $true
+            }
         }
     }
-
-    $fallback = New-PlotRectangle (
-        $xFrom + 0.025 * $xSpan
-    ) (
-        $xFrom + 0.025 * $xSpan + $LabelWidth
-    ) (
-        $tgTo - 0.025 * $tgSpan - $LabelHeight
-    ) (
-        $tgTo - 0.025 * $tgSpan
-    )
-    $fallbackClear = -not (
-        (Test-PlotRectangleOverlap $fallback $LegendRectangle $xPadding $yPadding) -or
-        (Test-PlotRectangleOverlap $fallback $exoRectangle $xPadding $yPadding) -or
-        (
-            ($null -ne $TpRectangle) -and
-            (Test-PlotRectangleOverlap $fallback $TpRectangle $xPadding $yPadding)
-        ) -or
-        (Test-CurvesIntersectRectangle `
-            $Rows $fallback $xPadding $yPadding `
-            $tgFrom $tgTo $dscFrom $dscTo)
-    )
-    if (-not $fallbackClear) {
-        throw "Unable to place the Tg value without covering the legend or a plotted curve."
-    }
-    return [ordered]@{
-        placement = "reserved-top-left"
-        left = [double]$fallback.Left
-        right = [double]$fallback.Right
-        bottom = [double]$fallback.Bottom
-        top = [double]$fallback.Top
-        event_x = $eventX
-        event_y = $eventY
-        leader_used = $false
-        arrow_used = $true
-        arrow_mode = "local-marker"
-        clearance_passed = $true
-    }
+    throw "Unable to place the Tg annotation box without covering the legend, annotations, or plotted curves."
 }
 
 $hasInputPath = -not [string]::IsNullOrWhiteSpace($InputPath)
@@ -985,7 +1018,10 @@ expGraph type:=png path:="$escapedOutput" filename:="$escapedStem" overwrite:=re
                 "TgLabel.font=font(Arial);",
                 "TgLabel.fsize=16;",
                 "TgLabel.color=color(`"#272727`");",
-                "TgLabel.background=0;",
+                "TgLabel.background=1;",
+                "TgLabel.fillcolor=color(white);",
+                "TgLabel.bordercolor=color(`"#E53935`");",
+                "TgLabel.margin=20;",
                 "TgLabel.x1=layer.x.from+0.025*$xSpan;",
                 "TgLabel.y1=layer.y.to-0.025*$tgSpan;"
             )
@@ -1200,38 +1236,23 @@ doc -uw;
                 "TgLabel.x1=$tgLabelLeft;",
                 "TgLabel.y1=$tgLabelTop;"
             )
-            if ([bool]$tgAnnotationLayout.leader_used) {
-                $leaderStartX = [Math]::Max(
-                    [double]$tgAnnotationLayout.left,
-                    [Math]::Min(
-                        [double]$tgAnnotationLayout.event_x,
-                        [double]$tgAnnotationLayout.right
-                    )
+            $leaderStartX = [Math]::Max(
+                [double]$tgAnnotationLayout.left,
+                [Math]::Min(
+                    [double]$tgAnnotationLayout.event_x,
+                    [double]$tgAnnotationLayout.right
                 )
-                $leaderStartY = [Math]::Max(
-                    [double]$tgAnnotationLayout.bottom,
-                    [Math]::Min(
-                        [double]$tgAnnotationLayout.event_y,
-                        [double]$tgAnnotationLayout.top
-                    )
+            )
+            $leaderStartY = [Math]::Max(
+                [double]$tgAnnotationLayout.bottom,
+                [Math]::Min(
+                    [double]$tgAnnotationLayout.event_y,
+                    [double]$tgAnnotationLayout.top
                 )
-                $finalAnnotationLines += @(
-                    "draw -n TgArrow -l {$(Format-Number $leaderStartX),$(Format-Number $leaderStartY),$(Format-Number ([double]$tgAnnotationLayout.event_x)),$(Format-Number ([double]$tgAnnotationLayout.event_y))};"
-                )
-            }
-            else {
-                $localArrowStartX = [Math]::Max(
-                    [double]$summary.axes.x.from + 0.010 * ([double]$summary.axes.x.to - [double]$summary.axes.x.from),
-                    [double]$tgAnnotationLayout.event_x - 0.035 * ([double]$summary.axes.x.to - [double]$summary.axes.x.from)
-                )
-                $localArrowStartY = [Math]::Min(
-                    [double]$summary.axes.tg.to - 0.010 * ([double]$summary.axes.tg.to - [double]$summary.axes.tg.from),
-                    [double]$tgAnnotationLayout.event_y + 0.035 * ([double]$summary.axes.tg.to - [double]$summary.axes.tg.from)
-                )
-                $finalAnnotationLines += @(
-                    "draw -n TgArrow -l {$(Format-Number $localArrowStartX),$(Format-Number $localArrowStartY),$(Format-Number ([double]$tgAnnotationLayout.event_x)),$(Format-Number ([double]$tgAnnotationLayout.event_y))};"
-                )
-            }
+            )
+            $finalAnnotationLines += @(
+                "draw -n TgArrow -l {$(Format-Number $leaderStartX),$(Format-Number $leaderStartY),$(Format-Number ([double]$tgAnnotationLayout.event_x)),$(Format-Number ([double]$tgAnnotationLayout.event_y))};"
+            )
             $finalAnnotationLines += @(
                 "TgArrow.color=color(`"#272727`");",
                 "TgArrow.width=1.2;",

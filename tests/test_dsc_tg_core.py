@@ -216,7 +216,15 @@ class InputAndPreparationTests(unittest.TestCase):
         self.assertIn('"Tg = $tgValueText °C"', script)
         self.assertIn("Get-OriginLTVar $origin \"TgLabel.dx\"", script)
         self.assertIn("Get-OriginLTVar $origin \"Legend.dx\"", script)
-        self.assertIn('arrow_mode = "local-marker"', script)
+        self.assertIn('arrow_mode = "box-leader"', script)
+        self.assertIn("TgLabel.background=1", script)
+        self.assertIn("TgLabel.fillcolor=color(white)", script)
+        self.assertIn('TgLabel.bordercolor=color(`"#E53935`")', script)
+        self.assertIn("TgLabel.margin=20", script)
+        self.assertIn("$gridFractions = @(0.0, 0.25, 0.5, 0.75, 1.0)", script)
+        self.assertIn("Test-LineSegmentIntersectsPlotRectangle", script)
+        self.assertNotIn('placement = "reserved-top-left"', script)
+        self.assertNotIn('arrow_mode = "local-marker"', script)
         self.assertIn("TgArrow.arrowEndShape=2", script)
         self.assertNotIn("IndivScale", script)
 
@@ -390,10 +398,10 @@ class OrchestrationTests(unittest.TestCase):
                     "right": 220.0,
                     "bottom": 99.0,
                     "top": 100.0,
-                    "placement": "upper-right",
+                    "placement": "adaptive-grid-75-50",
                     "leader_used": True,
                     "arrow_used": True,
-                    "arrow_mode": "label-leader",
+                    "arrow_mode": "box-leader",
                     "clearance_passed": True,
                 }
             results.append(

@@ -66,13 +66,13 @@ Follow [the Fig. 1a style contract](references/fig1a-style.md):
 - Export PNG at 1800 px width and preserve Origin’s natural page export without stretching.
 - Editable workbook, curves, axes, legend, `Exo` direction marker, and preliminary thermal labels.
 - In each non-comparison graph, render the preliminary value as
-  `Tg = xxx.x °C`. Measure the Origin-rendered label and legend, then select a
-  collision-free position with at least 1.5% X-span and 2% Y-span clearance
-  from both plotted curves. Use the reserved upper-left annotation band only
-  when no near-event candidate is safe. Add an arrow that terminates at the
-  detected Tg point; when the text uses the fallback band, use a separate short
-  local arrow instead of a long leader across the graph. Do not invent a label
-  when Tg is null.
+  `Tg = xxx.x °C` in a white box with a red border and dark text. Measure the
+  Origin-rendered label and legend, then search a whole-layer adaptive grid for
+  the closest collision-free position with at least 1.5% X-span and 2% Y-span
+  clearance from both plotted curve segments. Reject candidates that collide
+  with the legend, Tp, Exo, or layer bounds. Draw an arrow from the selected box
+  edge to the detected Tg point. Do not use a fixed upper-left fallback; fail
+  clearly if no safe candidate exists, and do not invent a label when Tg is null.
 - No destructive smoothing: keep every raw column; the displayed DSC may use only the documented linear baseline correction and vertical offset, and the displayed TG may use only the documented rolling-median trace.
 
 ## Verify and review
