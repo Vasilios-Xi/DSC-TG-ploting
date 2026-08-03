@@ -262,6 +262,8 @@ function Get-SingleTgAnnotationLayout(
             event_x = $eventX
             event_y = $eventY
             leader_used = $true
+            arrow_used = $true
+            arrow_mode = "label-leader"
             clearance_passed = $true
         }
     }
@@ -298,6 +300,8 @@ function Get-SingleTgAnnotationLayout(
         event_x = $eventX
         event_y = $eventY
         leader_used = $false
+        arrow_used = $true
+        arrow_mode = "local-marker"
         clearance_passed = $true
     }
 }
@@ -1212,11 +1216,27 @@ doc -uw;
                     )
                 )
                 $finalAnnotationLines += @(
-                    "draw -n TgLeader -l {$(Format-Number $leaderStartX),$(Format-Number $leaderStartY),$(Format-Number ([double]$tgAnnotationLayout.event_x)),$(Format-Number ([double]$tgAnnotationLayout.event_y))};",
-                    "TgLeader.color=color(`"#666666`");",
-                    "TgLeader.width=1.0;"
+                    "draw -n TgArrow -l {$(Format-Number $leaderStartX),$(Format-Number $leaderStartY),$(Format-Number ([double]$tgAnnotationLayout.event_x)),$(Format-Number ([double]$tgAnnotationLayout.event_y))};"
                 )
             }
+            else {
+                $localArrowStartX = [Math]::Max(
+                    [double]$summary.axes.x.from + 0.010 * ([double]$summary.axes.x.to - [double]$summary.axes.x.from),
+                    [double]$tgAnnotationLayout.event_x - 0.035 * ([double]$summary.axes.x.to - [double]$summary.axes.x.from)
+                )
+                $localArrowStartY = [Math]::Min(
+                    [double]$summary.axes.tg.to - 0.010 * ([double]$summary.axes.tg.to - [double]$summary.axes.tg.from),
+                    [double]$tgAnnotationLayout.event_y + 0.035 * ([double]$summary.axes.tg.to - [double]$summary.axes.tg.from)
+                )
+                $finalAnnotationLines += @(
+                    "draw -n TgArrow -l {$(Format-Number $localArrowStartX),$(Format-Number $localArrowStartY),$(Format-Number ([double]$tgAnnotationLayout.event_x)),$(Format-Number ([double]$tgAnnotationLayout.event_y))};"
+                )
+            }
+            $finalAnnotationLines += @(
+                "TgArrow.color=color(`"#272727`");",
+                "TgArrow.width=1.2;",
+                "TgArrow.arrowEndShape=2;"
+            )
             $finalAnnotationLines += @(
                 "doc -uw;"
             )

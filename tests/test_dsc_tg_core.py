@@ -216,6 +216,8 @@ class InputAndPreparationTests(unittest.TestCase):
         self.assertIn('"Tg = $tgValueText °C"', script)
         self.assertIn("Get-OriginLTVar $origin \"TgLabel.dx\"", script)
         self.assertIn("Get-OriginLTVar $origin \"Legend.dx\"", script)
+        self.assertIn('arrow_mode = "local-marker"', script)
+        self.assertIn("TgArrow.arrowEndShape=2", script)
         self.assertNotIn("IndivScale", script)
 
     def test_long_or_dense_comparison_legends_start_with_smaller_fonts(self) -> None:
@@ -390,6 +392,8 @@ class OrchestrationTests(unittest.TestCase):
                     "top": 100.0,
                     "placement": "upper-right",
                     "leader_used": True,
+                    "arrow_used": True,
+                    "arrow_mode": "label-leader",
                     "clearance_passed": True,
                 }
             results.append(
@@ -423,6 +427,7 @@ class OrchestrationTests(unittest.TestCase):
             annotation = result["results"][0]["tg_annotation_layout"]
             self.assertRegex(annotation["text"], r"^Tg = \d+\.\d °C$")
             self.assertTrue(annotation["clearance_passed"])
+            self.assertTrue(annotation["arrow_used"])
             self.assertTrue(
                 (output / "SyntheticGlass_DSC-TG.opju").is_file()
             )
