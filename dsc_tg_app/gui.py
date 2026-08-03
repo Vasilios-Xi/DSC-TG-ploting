@@ -128,7 +128,7 @@ def origin_status() -> dict[str, Any]:
         if match:
             years.append(int(match.group(1)))
     registered = origin_com_registered()
-    compatible = registered and (not years or max(years) >= 2023)
+    compatible = registered and (not years or max(years) >= 2021)
     if entries:
         display = " / ".join(
             f"{entry['name']} {entry['version']}".strip()
@@ -195,6 +195,7 @@ def worker_main(request_path: Path, result_path: Path) -> int:
             request["output_directory"],
             baseline_from_c=request.get("baseline_from_c"),
             baseline_to_c=request.get("baseline_to_c"),
+            comparison=bool(request.get("comparison", False)),
             overwrite=bool(request.get("overwrite", False)),
         )
         payload = {"ok": True, "result": result}
@@ -242,6 +243,8 @@ class DSCTGApplication:
         self.running = False
         self.last_result: dict[str, Any] | None = None
         self.preview_photos: list[ImageTk.PhotoImage] = []
+        self.comparison_mode = False
+        self.comparison_files: list[str] = []
 
         root.title(f"{APP_NAME}  v{__version__}")
         try:
@@ -257,7 +260,9 @@ class DSCTGApplication:
         self.manual_baseline_var = tk.BooleanVar(value=False)
         self.baseline_from_var = tk.StringVar(value="100")
         self.baseline_to_var = tk.StringVar(value="600")
-        self.status_var = tk.StringVar(value="请选择热分析 CSV 文件或文件夹。")
+        self.status_var = tk.StringVar(
+            value="请选择热分析 CSV 文件、文件夹，或多个 CSV 生成对比图。"
+        )
         self.origin_var = tk.StringVar()
 
         self._configure_style()
@@ -331,6 +336,14 @@ class DSCTGApplication:
             command=self.choose_input_folder,
         )
         self.folder_button.grid(row=0, column=1, padx=(4, 0))
+        self.comparison_button = ttk.Button(
+            input_buttons,
+            text="多文件对比…",
+            width=12,
+            command=self.choose_comparison_files,
+        )
+        self.comparison_button.grid(row=0, column=2, padx=(4, 0))
+        self.input_entry.bind("<KeyRelease>", self._input_entry_edited)
 
         ttk.Label(controls, text="输出目录").grid(
             row=1,
@@ -347,7 +360,11 @@ class DSCTGApplication:
         )
         self.output_button.grid(row=1, column=2, pady=5)
 
-        baseline_box = ttk.LabelFrame(controls, text="DSC 基线", padding=10)
+        baseline_box = ttk.LabelFrame(
+            controls,
+            text="DSC 基线与保留温区",
+            padding=10,
+        )
         baseline_box.grid(
             row=2,
             column=0,
@@ -357,7 +374,7 @@ class DSCTGApplication:
         )
         self.manual_baseline = ttk.Checkbutton(
             baseline_box,
-            text="使用手动基线区间",
+            text="使用手动区间（区间外数据将从输出中删除）",
             variable=self.manual_baseline_var,
             command=self._toggle_baseline,
         )
@@ -464,7 +481,7 @@ class DSCTGApplication:
         ttk.Label(
             outer,
             text=(
-                "输出：<样品>_DSC-TG.opju / <样品>_DSC-TG.png；"
+                "单独绘图：<样品>_DSC-TG；多文件对比：一套共享坐标轴的 OPJU/PNG；"
                 "自动 Tg/Tp 标注仅作为可编辑的初步识别结果。"
             ),
             foreground="#666666",
@@ -482,11 +499,11 @@ class DSCTGApplication:
             self.origin_var.set(f"✓ {status['display']}（COM 可用）")
         elif status["com_registered"]:
             self.origin_var.set(
-                f"⚠ {status['display']}（本软件要求 Origin 2023 或更高版本）"
+                f"⚠ {status['display']}（本软件要求 Origin 2021/2021b 或更高版本）"
             )
         else:
             self.origin_var.set(
-                "✗ 未检测到 Origin COM；请安装 Origin 2023+ 并至少启动一次。"
+                "✗ 未检测到 Origin COM；请安装 Origin 2021/2021b+ 并至少启动一次。"
             )
 
     def _toggle_baseline(self) -> None:
@@ -495,6 +512,8 @@ class DSCTGApplication:
         self.baseline_to_entry.configure(state=state)
 
     def _after_input_selected(self, selected: str) -> None:
+        self.comparison_mode = False
+        self.comparison_files.clear()
         path = Path(selected)
         self.input_var.set(str(path))
         if not self.output_var.get().strip():
@@ -519,6 +538,49 @@ class DSCTGApplication:
         if selected:
             self._after_input_selected(selected)
 
+    def choose_comparison_files(self) -> None:
+        selected = list(
+            filedialog.askopenfilenames(
+                title="按对比顺序选择至少 2 个 DSC/TG CSV 文件",
+                filetypes=[("CSV 文件", "*.csv"), ("所有文件", "*.*")],
+            )
+        )
+        if not selected:
+            return
+        if len(selected) < 2:
+            messagebox.showwarning(
+                "文件数量不足",
+                "多文件对比至少需要选择 2 个 CSV 文件。",
+            )
+            return
+        try:
+            inspected = inspect_inputs(selected)
+        except Exception as exc:
+            messagebox.showerror("输入检查失败", str(exc))
+            return
+
+        self.comparison_mode = True
+        self.comparison_files = selected
+        names = "、".join(Path(path).name for path in selected)
+        self.input_var.set(f"已选择 {len(selected)} 个 CSV（对比）：{names}")
+        if not self.output_var.get().strip():
+            parents = [str(Path(path).parent) for path in selected]
+            try:
+                base = Path(os.path.commonpath(parents))
+            except ValueError:
+                base = Path(selected[0]).parent
+            self.output_var.set(str(base / "DSC-TG绘图输出"))
+        self.status_var.set(
+            f"对比模式：已按选择顺序识别 {len(inspected)} 组数据；"
+            "第 1 组为黑/红，第 2 组为棕/黄。"
+        )
+
+    def _input_entry_edited(self, _event: tk.Event[Any]) -> None:
+        if self.comparison_mode:
+            self.comparison_mode = False
+            self.comparison_files.clear()
+            self.status_var.set("已切换为普通输入模式，请检查 CSV 路径。")
+
     def choose_output(self) -> None:
         initial = self.output_var.get().strip()
         options: dict[str, Any] = {"title": "选择输出目录"}
@@ -536,6 +598,7 @@ class DSCTGApplication:
             self.output_entry,
             self.file_button,
             self.folder_button,
+            self.comparison_button,
             self.output_button,
             self.manual_baseline,
             self.start_button,
@@ -568,20 +631,28 @@ class DSCTGApplication:
             start = float(self.baseline_from_var.get().strip())
             end = float(self.baseline_to_var.get().strip())
         except ValueError as exc:
-            raise ValueError("手动基线起点和终点必须是数字。") from exc
+            raise ValueError("手动区间的起点和终点必须是数字。") from exc
         return validate_baseline_range(start, end)
 
     def start(self) -> None:
         input_text = self.input_var.get().strip().strip('"')
         output_text = self.output_var.get().strip().strip('"')
-        if not input_text:
-            messagebox.showwarning("缺少输入", "请选择 CSV 文件或文件夹。")
+        input_value: str | list[str] = (
+            list(self.comparison_files)
+            if self.comparison_mode
+            else input_text
+        )
+        if not input_value:
+            messagebox.showwarning(
+                "缺少输入",
+                "请选择 CSV 文件、文件夹或多个对比文件。",
+            )
             return
         if not output_text:
             messagebox.showwarning("缺少输出", "请选择输出目录。")
             return
         try:
-            inspected = inspect_inputs(input_text)
+            inspected = inspect_inputs(input_value)
             baseline_from, baseline_to = self._baseline_values()
         except Exception as exc:
             messagebox.showerror("参数无效", str(exc))
@@ -591,13 +662,17 @@ class DSCTGApplication:
         if not status["compatible"]:
             messagebox.showerror(
                 "Origin 不可用",
-                "未检测到兼容的 Origin COM。请安装 Origin 2023 或更高版本，"
+                "未检测到兼容的 Origin COM。请安装 Origin 2021/2021b 或更高版本，"
                 "启动一次 Origin 后重试。",
             )
             return
 
         output_path = Path(output_text)
-        existing = existing_output_files(input_text, output_path)
+        existing = existing_output_files(
+            input_value,
+            output_path,
+            comparison=self.comparison_mode,
+        )
         overwrite = bool(existing)
         if overwrite:
             names = "\n".join(path.name for path in existing)
@@ -629,16 +704,18 @@ class DSCTGApplication:
             else "自动"
         )
         self._write_log(
+            f"模式：{'多文件对比' if self.comparison_mode else '单独绘图/批处理'}\n"
             f"输入：{input_text}\n"
             f"样品数：{len(inspected)}\n"
-            f"DSC 基线：{baseline_text}\n"
+            f"DSC 基线/保留温区：{baseline_text}\n"
             f"输出：{output_path}"
         )
         request = {
-            "input": input_text,
+            "input": input_value,
             "output_directory": str(output_path),
             "baseline_from_c": baseline_from,
             "baseline_to_c": baseline_to,
+            "comparison": self.comparison_mode,
             "overwrite": overwrite,
         }
         threading.Thread(
@@ -687,6 +764,7 @@ class DSCTGApplication:
                     request["output_directory"],
                     baseline_from_c=request.get("baseline_from_c"),
                     baseline_to_c=request.get("baseline_to_c"),
+                    comparison=bool(request.get("comparison", False)),
                     overwrite=request["overwrite"],
                 )
                 payload = {"ok": True, "result": result}
@@ -711,25 +789,54 @@ class DSCTGApplication:
         for tab in self.preview_tabs.tabs():
             self.preview_tabs.forget(tab)
         summaries: list[str] = []
+        comparison = result.get("mode") == "comparison"
+        if comparison and result["results"]:
+            self._add_preview(
+                Path(result["results"][0]["png"]),
+                "多文件对比",
+                1,
+            )
         for index, item in enumerate(result["results"], start=1):
-            self._add_preview(Path(item["png"]), str(item["sample"]), index)
+            if not comparison:
+                self._add_preview(Path(item["png"]), str(item["sample"]), index)
             temperature = item["temperature_range_C"]
             tg = item.get("preliminary_Tg_C")
             tp = item.get("preliminary_Tp_C")
+            discarded_rows = int(item.get("discarded_rows", 0))
             tg_text = f"{float(tg):.1f} °C" if tg is not None else "未识别"
             tp_text = f"{float(tp):.1f} °C" if tp is not None else "未识别"
+            truncation_text = (
+                f"，已截去区间外 {discarded_rows} 点"
+                if discarded_rows
+                else ""
+            )
             summaries.append(
                 f"{item['sample']}：{item['heating_rows']} 点，"
                 f"{float(temperature[0]):.1f}–{float(temperature[1]):.1f} °C，"
-                f"初步 Tg={tg_text}，Tp={tp_text}\n"
-                f"  OPJU：{item['opju']}\n"
-                f"  PNG：{item['png']}"
+                f"初步 Tg={tg_text}，Tp={tp_text}{truncation_text}"
             )
+        if comparison and result["results"]:
+            shared = result["results"][0]
+            summaries.append(
+                "共享对比结果：\n"
+                f"  OPJU：{shared['opju']}\n"
+                f"  PNG：{shared['png']}"
+            )
+        else:
+            for summary_index, item in enumerate(result["results"]):
+                summaries[summary_index] += (
+                    f"\n  OPJU：{item['opju']}\n"
+                    f"  PNG：{item['png']}"
+                )
         self._write_log("\n处理完成并通过校验。\n" + "\n".join(summaries))
+        completion_text = (
+            f"已将 {result['csv_files']} 个 CSV 样品叠加为一张对比图。\n"
+            if comparison
+            else f"已完成 {result['csv_files']} 个 CSV 样品。\n"
+        )
         messagebox.showinfo(
             "处理完成",
-            f"已完成 {result['csv_files']} 个 CSV 样品。\n"
-            "所有 OPJU 与 PNG 均已通过自动校验。",
+            completion_text + "所有 OPJU 与 PNG 均已通过自动校验。",
         )
 
     def _finish_error(self, details: str) -> None:
@@ -815,6 +922,36 @@ def main(argv: list[str] | None = None) -> int:
                 "ok": False,
                 "error": f"{type(exc).__name__}: {exc}",
             }
+        _write_worker_result(output, payload)
+        return 0 if payload.get("ok") else 1
+
+    if arguments and arguments[0] == "--gui-smoke-test":
+        if len(arguments) != 2:
+            return 2
+        output = Path(arguments[1]).resolve()
+        root: tk.Tk | None = None
+        try:
+            configure_dpi_awareness()
+            root = tk.Tk()
+            application = DSCTGApplication(root)
+            root.update_idletasks()
+            root.update()
+            payload = {
+                "ok": True,
+                "title": root.title(),
+                "window_size": [root.winfo_width(), root.winfo_height()],
+                "comparison_button": application.comparison_button.cget(
+                    "text"
+                ),
+            }
+        except Exception as exc:
+            payload = {
+                "ok": False,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+        finally:
+            if root is not None:
+                root.destroy()
         _write_worker_result(output, payload)
         return 0 if payload.get("ok") else 1
 
